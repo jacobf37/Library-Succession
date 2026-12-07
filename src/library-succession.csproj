@@ -9,8 +9,8 @@
     <!-- AssemblyVersion deliberately held at 10.0 for binary binding compatibility
          with existing references; Version/FileVersion carry the human-readable stamp. -->
     <AssemblyVersion>10.0</AssemblyVersion>
-	  <Version>10.1.1</Version>
-	  <FileVersion>10.1.1</FileVersion>
+	  <Version>10.1.2</Version>
+	  <FileVersion>10.1.2</FileVersion>
 	  <AssemblyDescription>Input Parameters Library for LANDIS-II</AssemblyDescription>
     <TargetFramework>netstandard2.0</TargetFramework>
     <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
