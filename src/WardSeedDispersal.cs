@@ -72,9 +72,10 @@ namespace Landis.Library.Succession
                         break;
 
                     double dispersalProb = GetDispersalProbability(EffD, MaxD, distance);
-                    var uniformProb = randomGen == null ? Model.Core.NextDouble() : randomGen.NextDouble();
 
                     //First check the Southeast quadrant:
+                    var uniformProb = randomGen == null ? Model.Core.NextDouble() : randomGen.NextDouble();
+
                     if (dispersalProb > uniformProb)
                     {
                         Site neighbor = site.GetNeighbor(reloc.Location);
@@ -89,7 +90,8 @@ namespace Landis.Library.Succession
                             }
                     }
 
-                    //Next, check all other quadrants:        
+                    //Next, check all other quadrants:
+                    uniformProb = randomGen == null ? Model.Core.NextDouble() : randomGen.NextDouble();
                     if (dispersalProb > uniformProb)
                     {
                         Site neighbor = site.GetNeighbor(new RelativeLocation(rRow * -1, rCol));
@@ -105,7 +107,7 @@ namespace Landis.Library.Succession
                                 }
                             }
                     }
-
+                    uniformProb = randomGen == null ? Model.Core.NextDouble() : randomGen.NextDouble();
                     if (dispersalProb > uniformProb)
                     {
                         Site neighbor = site.GetNeighbor(new RelativeLocation(rRow * -1, rCol * -1));
@@ -119,7 +121,7 @@ namespace Landis.Library.Succession
                                 }
                             }
                     }
-
+                    uniformProb = randomGen == null ? Model.Core.NextDouble() : randomGen.NextDouble();
                     if (dispersalProb > uniformProb)
                     {
                         Site neighbor = site.GetNeighbor(new RelativeLocation(rRow, rCol * -1));
