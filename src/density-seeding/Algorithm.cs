@@ -1,15 +1,9 @@
 ﻿using Landis.Core;
-using Landis.SpatialModeling;
-using log4net;
-using Seed_Dispersal;
-using System.Reflection;
-using System.Collections.Generic;
-using System;
-using System.IO;
 using Landis.Utilities;
-using System.Linq;
-using Landis.Utilities.Diagnostics;
-using System.Diagnostics;
+using Landis.SpatialModeling;
+
+using System.Collections.Generic;
+
 
 
 namespace Landis.Library.Succession.DensitySeeding
@@ -17,23 +11,13 @@ namespace Landis.Library.Succession.DensitySeeding
     public class Algorithm
     {
         private DensitySeeding.DensitySeedMap seedingData;
-        private int timeAtLastCall = -99999;
+        private volatile int timeAtLastCall = -99999;
+        private readonly object simulationLock = new object();
 
         public Algorithm(int successionTimestep)
         {
-            int numTimeSteps;  // the number of succession time steps to loop over
-            int maxCohortAge;  // maximum age allowed for any species, in years
+            // (in-library DensitySeedMap: no separate Seed Dispersal library to initialize)
 
-            numTimeSteps = (Model.Core.EndTime - Model.Core.StartTime) / successionTimestep;
-            maxCohortAge = 0;
-            foreach (ISpecies species in Model.Core.Species)
-                if (species.Longevity > maxCohortAge)
-                    maxCohortAge = species.Longevity;
-
-            int max_age_steps = maxCohortAge / successionTimestep;
-
-
-           
             seedingData = new DensitySeeding.DensitySeedMap(successionTimestep);
 
             for (int s = 0; s < Model.Core.Species.Count; s++)
@@ -42,14 +26,45 @@ namespace Landis.Library.Succession.DensitySeeding
                 int numCellSide = seedingData.initialize(species.MaxSeedDist, species.EffectiveSeedDist, species.Index);
                 seedingData.calculateSquareProbability(species.Index, numCellSide);
 
+                //  Share of each tree's seeds that the kernel window keeps: about 1 means
+                //  dispersal neither creates nor loses seeds; less than 1 means seeds that
+                //  would land beyond MaxSeedDist are dropped.
+                double kernelSum = 0;
+                foreach (double[] row in seedingData.prob4square[species.Index])
+                    for (int k = 0; k < numCellSide; k++)
+                        kernelSum += row[k];
+                Model.Core.UI.WriteLine("   Density seeding kernel {0}: {1}x{1} cells, sum = {2:0.0000}",
+                                        species.Name, numCellSide, kernelSum);
             }
-
         }
 
-
-
-
         //---------------------------------------------------------------------
+
+        /// <summary>
+        /// Runs seed dispersal and establishment for the current timestep, once.
+        /// Call this before reproduction starts (it is called from
+        /// ExtensionBase.ReproduceCohorts before the parallel site loop), so the
+        /// landscape is read while no site is being changed. It is also called
+        /// from DoesSpeciesSeedSite as a fallback; the lock makes sure only one
+        /// thread runs the simulation and the others wait for its results.
+        /// </summary>
+        public void PrepareTimestep()
+        {
+            if (Model.Core.CurrentTime == timeAtLastCall)
+                return;
+
+            lock (simulationLock)
+            {
+                if (Model.Core.CurrentTime == timeAtLastCall)
+                    return;
+
+                SimulateOneTimestep();
+                //FIXME JSF
+                //WriteOutputMaps();
+                timeAtLastCall = Model.Core.CurrentTime;
+            }
+        }
+
         //---------------------------------------------------------------------
 
         /// <summary>
@@ -60,91 +75,70 @@ namespace Landis.Library.Succession.DensitySeeding
         public void DoesSpeciesSeedSite(ISpecies species,
                                         ActiveSite site, out bool established, out double seedlingProportion, ThreadSafeRandom randomGen = null)
         {
-            // Is this the first site for the current timestep?
-            if (Model.Core.CurrentTime != timeAtLastCall)
-            {
-                SimulateOneTimestep();
-                //FIXME JSF
-                //WriteOutputMaps();
-                //WriteProbabilities();  // Right now probabilities will not vary by timestep, so no need to output multiple times.  File is written during initialization.
-            }
-            timeAtLastCall = Model.Core.CurrentTime;
+            PrepareTimestep();
 
             int x = site.Location.Column - 1;
             int y = site.Location.Row - 1;
             int s = species.Index;
             seedlingProportion = seedingData.seedDispersal[s][x][y];
-
-            if (seedlingProportion >= 1.0)
-            {
-                established = true;
-            }
-            else
-                established = false;
+            established = seedlingProportion >= 1.0;
         }
 
+        //---------------------------------------------------------------------
 
         protected void SimulateOneTimestep()
         {
-            // Reset mapped values and update seed production
+            int speciesCount = Model.Core.Species.Count;
+
+            // Seed production. Only sites with mature cohorts disperse seeds.
             foreach (ActiveSite site in Model.Core.Landscape)
             {
                 int x = site.Location.Column - 1;
                 int y = site.Location.Row - 1;
                 foreach (ISpecies species in Model.Core.Species)
                 {
-                    int s = species.Index;
-                    // Initialize to zero
-                    seedingData.seedDispersal[s][x][y] = 0;
-                    seedingData.seedProduction[s][x][y] = 0;
-
-                    // Update number of seeds 
-                    seedingData.seedProduction[s][x][y] = Reproduction.DensitySeeds(species, site);
-                    // Update the EmergenceProbability to be equal to EstablishmentProbability from Succession extension
-                    seedingData.emergence_probability[s][x][y] = Reproduction.EstablishmentProbability(species, (ActiveSite)site);
-                }
-            }
-
-            // Disperse seeds
-            foreach (ActiveSite site in Model.Core.Landscape)
-            {
-                int x = site.Location.Column - 1;
-                int y = site.Location.Row - 1;
-
-                foreach (ISpecies species in Model.Core.Species)
-                {
-                    int s = species.Index;
-
+                    int seeds = 0;
                     if (Reproduction.MaturePresent(species, site))
-                    {
-                        // This will cause SimOneTimestep to consider the
-                        // species as reproductive at this site.
-                        seedingData.DispereSiteSeeds(species, site);
-                    }
+                        seeds = System.Math.Max(Reproduction.DensitySeeds(species, site), 0);
+                    seedingData.seedProduction[species.Index][x][y] = seeds;
                 }
             }
 
-            // Calculate survival
+            // Expected seed rain: seed production convolved with each species' kernel.
+            seedingData.ComputeSeedRain();
+
+            // Establishment probability, only where seeds arrive. A species whose shade
+            // tolerance is below the site's density class (Reproduction.SufficientResources,
+            // the same check the Ward, universal and no-dispersal algorithms apply) gets 0.
             foreach (ActiveSite site in Model.Core.Landscape)
             {
                 int x = site.Location.Column - 1;
                 int y = site.Location.Row - 1;
-
                 foreach (ISpecies species in Model.Core.Species)
                 {
                     int s = species.Index;
-
-                    if (seedingData.seedDispersal[s][x][y] > 0)
+                    double probability = 0;
+                    if (seedingData.seedRain[s][x][y] > 0 && Reproduction.SufficientResources(species, site))
                     {
-                        seedingData.CheckEstablishment(species, site);
+                        probability = Reproduction.EstablishmentProbability(species, site);
+                        probability = System.Math.Min(System.Math.Max(probability, 0.0), 1.0);
                     }
+                    seedingData.emergence_probability[s][x][y] = probability;
                 }
             }
+
+            // Established seedlings ~ Poisson(seed rain * establishment probability).
+            // Seeds come from the model's random number generator so runs are reproducible.
+            int[] randomSeeds = new int[speciesCount];
+            for (int s = 0; s < speciesCount; s++)
+                randomSeeds[s] = (int)(Model.Core.NextDouble() * int.MaxValue);
+            seedingData.DrawEstablishment(randomSeeds);
 
             // Debug output maps
             //WriteSpeciesMaps();
         }
 
+        //---------------------------------------------------------------------
 
         private void WriteSpeciesMaps()
         {

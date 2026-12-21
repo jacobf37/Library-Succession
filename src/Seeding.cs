@@ -25,8 +25,21 @@ namespace Landis.Library.Succession
 
         //---------------------------------------------------------------------
 
-        public void Do(ActiveSite site, ThreadSafeRandom randomGen = null)
+        /// <summary>
+        /// Lets a seeding algorithm that works on the whole landscape (density
+        /// seeding) do its work once, before sites are reproduced in parallel.
+        /// </summary>
+        public void PrepareTimestep()
         {
+            if (seedingAlgorithm?.Target is DensitySeeding.Algorithm densitySeeding)
+                densitySeeding.PrepareTimestep();
+        }
+
+        //---------------------------------------------------------------------
+
+        public bool Do(ActiveSite site, ThreadSafeRandom randomGen = null)
+        {
+            bool anyEstablished = false;
             for (int i = 0; i < Model.Core.Species.Count; i++)
             {
                 ISpecies species = Model.Core.Species[i];
@@ -39,11 +52,13 @@ namespace Landis.Library.Succession
                     {
                         Reproduction.AddNewCohort(species, site, "seed", seedlingProportion);
                     }
+                    anyEstablished = true;
                     if (isDebugEnabled)
                         log.DebugFormat("site {0}: seeded {1}",
                                         site.Location, species.Name);
                 }
             }
+            return anyEstablished;
         }
 
         //---------------------------------------------------------------------

@@ -113,6 +113,7 @@ namespace Landis.Library.Succession
         public static Delegates.ActiveBiomass activeBiomass = ReproductionDefaults.ActiveBiomass;
         public static Delegates.MatureFolMass folMass = ReproductionDefaults.MatureFolMass;
         public static Delegates.DensitySeeds densitySeeds = ReproductionDefaults.DensitySeeds;
+        private static Delegates.Establish serotinyEstbMethod = null;
 
         private static readonly ILog log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
         private static readonly bool isDebugEnabled = log.IsDebugEnabled;
@@ -167,6 +168,18 @@ namespace Landis.Library.Succession
                 Require.ArgumentNotNull(value);
                 estbMethod = value;
             }
+        }
+
+        //---------------------------------------------------------------------
+
+        /// <summary>
+        /// Optional: decides whether a species regenerates by serotiny on a burned site. When not
+        /// set, Establish is used, as before.
+        /// </summary>
+        public static Delegates.Establish SerotinyEstablish
+        {
+            get { return serotinyEstbMethod ?? estbMethod; }
+            set { serotinyEstbMethod = value; }
         }
 
         //---------------------------------------------------------------------
@@ -420,6 +433,25 @@ namespace Landis.Library.Succession
         }
 
         /// <summary>
+        /// Runs any landscape-wide seeding work for the current timestep.
+        /// Call before reproducing sites (in particular before a parallel loop).
+        /// </summary>
+        public static void PrepareSeeding()
+        {
+            seeding?.PrepareTimestep();
+        }
+
+        //---------------------------------------------------------------------
+
+        /// <summary>
+        /// Optional order of the establishment mechanisms (see EstablishmentOrder). Null (the
+        /// default) keeps the standard order. Set by a succession extension at initialization.
+        /// </summary>
+        public static EstablishmentOrder EstablishmentOrder { get; set; }
+
+        //---------------------------------------------------------------------
+
+        /// <summary>
         /// Does the appropriate forms of reproduction at a site.
         /// </summary>
         public static void Reproduce(ActiveSite site, ThreadSafeRandom randomGen = null)
@@ -427,81 +459,28 @@ namespace Landis.Library.Succession
             if (noEstablish[site])
                 return;
 
-            object siteLock = GetSiteLock(site);
+            if (EstablishmentOrder != null)
+            {
+                ReproduceInOrder(site, randomGen);
+                return;
+            }
 
+            //  Default: planting, then serotiny, then resprout, then seed; each one that happens
+            //  on the site stops the later ones there (for every species on the site).
             bool plantingOccurred;
-            lock (siteLock)
+            lock (GetSiteLock(site))
             {
                 plantingOccurred = planting.TryAt(site);
             }
 
-            bool sufficientLight;
-
             bool serotinyOccurred = false;
             if (!plantingOccurred)
-            {
-                for (int index = 0; index < speciesDataset.Count; ++index)
-                {
-                    if (serotiny[site].Get(index))
-                    {
-                        ISpecies species = speciesDataset[index];
-                        sufficientLight = SufficientResources(species, site);
-                        if (sufficientLight && Establish(species, site))
-                        {
-                            lock (siteLock)
-                            {
-                                AddNewCohort(species, site, "serotiny", 1.0);
-                            }
-                            serotinyOccurred = true;
-                            if (isDebugEnabled)
-                                log.DebugFormat("site {0}: {1} post-fire regenerated",
-                                                site.Location, species.Name);
-                        }
-                        else
-                        {
-                            if (isDebugEnabled)
-                                log.DebugFormat("site {0}: {1} post-fire regen failed: {2}",
-                                                site.Location, species.Name,
-                                                !sufficientLight ? "insufficient light"
-                                                                  : "didn't establish");
-                        }
-                    }
-                }
-            }
+                serotinyOccurred = TrySerotiny(site);
             serotiny[site].SetAll(false);
 
             bool speciesResprouted = false;
             if (!serotinyOccurred)
-            {
-                for (int index = 0; index < speciesDataset.Count; ++index)
-                {
-                    if (resprout[site].Get(index))
-                    {
-                        ISpecies species = speciesDataset[index];
-                        sufficientLight = SufficientResources(species, site);
-                        if (sufficientLight &&
-                                ((randomGen == null ? Model.Core.NextDouble() : randomGen.NextDouble()) < species.VegReprodProb))
-                        {
-                            lock (siteLock)
-                            {
-                                AddNewCohort(species, site, "resprout", 1.0);
-                            }
-                            speciesResprouted = true;
-                            if (isDebugEnabled)
-                                log.DebugFormat("site {0}: {1} resprouted",
-                                                site.Location, species.Name);
-                        }
-                        else
-                        {
-                            if (isDebugEnabled)
-                                log.DebugFormat("site {0}: {1} resprouting failed: {2}",
-                                                site.Location, species.Name,
-                                                !sufficientLight ? "insufficient light"
-                                                                  : "random # >= probability");
-                        }
-                    }
-                }
-            }
+                speciesResprouted = TryResprouting(site, randomGen);
             resprout[site].SetAll(false);
 
             planting.NotTriedAt(site);
@@ -509,6 +488,111 @@ namespace Landis.Library.Succession
                 seeding.Do(site, randomGen);
         }
 
+        //---------------------------------------------------------------------
+
+        /// <summary>
+        /// Reproduction with an EstablishmentOrder: the groups are tried in order; mechanisms in
+        /// a group are all tried; once a group establishes a cohort on the site, the later
+        /// groups are not tried there this timestep. As in the default, blocking is per site.
+        /// </summary>
+        private static void ReproduceInOrder(ActiveSite site, ThreadSafeRandom randomGen)
+        {
+            foreach (EstablishmentSource[] group in EstablishmentOrder.Groups)
+            {
+                bool established = false;
+                foreach (EstablishmentSource source in group)
+                {
+                    switch (source)
+                    {
+                        case EstablishmentSource.Planting:
+                            lock (GetSiteLock(site))
+                            {
+                                established |= planting.TryAt(site);
+                            }
+                            break;
+                        case EstablishmentSource.Serotiny: established |= TrySerotiny(site); break;
+                        case EstablishmentSource.Resprout: established |= TryResprouting(site, randomGen); break;
+                        case EstablishmentSource.Seed:     established |= seeding.Do(site, randomGen); break;
+                    }
+                }
+                if (established)
+                    break;
+            }
+            serotiny[site].SetAll(false);
+            resprout[site].SetAll(false);
+            planting.NotTriedAt(site);
+        }
+
+        //---------------------------------------------------------------------
+
+        private static bool TrySerotiny(ActiveSite site)
+        {
+            bool occurred = false;
+            for (int index = 0; index < speciesDataset.Count; ++index)
+            {
+                if (serotiny[site].Get(index))
+                {
+                    ISpecies species = speciesDataset[index];
+                    bool sufficientLight = SufficientResources(species, site);
+                    if (sufficientLight && SerotinyEstablish(species, site))
+                    {
+                        lock (GetSiteLock(site))
+                        {
+                            AddNewCohort(species, site, "serotiny", 1.0);
+                        }
+                        occurred = true;
+                        if (isDebugEnabled)
+                            log.DebugFormat("site {0}: {1} post-fire regenerated",
+                                            site.Location, species.Name);
+                    }
+                    else
+                    {
+                        if (isDebugEnabled)
+                            log.DebugFormat("site {0}: {1} post-fire regen failed: {2}",
+                                            site.Location, species.Name,
+                                            !sufficientLight ? "insufficient light"
+                                                              : "didn't establish");
+                    }
+                }
+            }
+            return occurred;
+        }
+
+        //---------------------------------------------------------------------
+
+        private static bool TryResprouting(ActiveSite site, ThreadSafeRandom randomGen)
+        {
+            bool occurred = false;
+            for (int index = 0; index < speciesDataset.Count; ++index)
+            {
+                if (resprout[site].Get(index))
+                {
+                    ISpecies species = speciesDataset[index];
+                    bool sufficientLight = SufficientResources(species, site);
+                    if (sufficientLight &&
+                            ((randomGen == null ? Model.Core.NextDouble() : randomGen.NextDouble()) < species.VegReprodProb))
+                    {
+                        lock (GetSiteLock(site))
+                        {
+                            AddNewCohort(species, site, "resprout", 1.0);
+                        }
+                        occurred = true;
+                        if (isDebugEnabled)
+                            log.DebugFormat("site {0}: {1} resprouted",
+                                            site.Location, species.Name);
+                    }
+                    else
+                    {
+                        if (isDebugEnabled)
+                            log.DebugFormat("site {0}: {1} resprouting failed: {2}",
+                                            site.Location, species.Name,
+                                            !sufficientLight ? "insufficient light"
+                                                              : "random # >= probability");
+                    }
+                }
+            }
+            return occurred;
+        }
 
         //---------------------------------------------------------------------
     }

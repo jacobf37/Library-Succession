@@ -311,6 +311,11 @@ namespace Landis.Library.Succession
                 progressBar = Model.Core.UI.CreateProgressMeter(Model.Core.Landscape.ActiveSiteCount); // NewProgressBar();
             }
 
+            // Density seeding disperses seeds over the whole landscape. Do it once
+            // here, before any site changes, rather than from inside the site loop.
+            if (sites.Any())
+                Reproduction.PrepareSeeding();
+
             if (this.ThreadCount != 1)
             {
                 var sitesArray = sites.ToArray();

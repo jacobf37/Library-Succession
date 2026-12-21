@@ -2,6 +2,7 @@
 using System.Diagnostics;
 
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Landis.Core;
 using Landis.SpatialModeling;
 using Accord.Statistics.Distributions.Univariate;
@@ -76,6 +77,7 @@ namespace Landis.Library.Succession.DensitySeeding
         //----Density seed dispersal----
         public int[][][] seedProduction;
         public int[][][] seedDispersal;
+        public double[][][] seedRain;                       // expected number of seeds arriving in each cell (seedProduction convolved with the dispersal kernel). Dimensions are (n_spp, map width, map height).
         public double[][][] emergence_probability;          // a 3 dimensional double float point array in which the s-th slice along the first dimension is a map that describes the probabiltiy of establishment for species s in each map cell during the current time step. Dimensions are (n_spp, mapdim[1], mapdim[2]).
 
         float alpha;
@@ -114,17 +116,20 @@ namespace Landis.Library.Succession.DensitySeeding
             seedProduction = new int[num_species][][];
             seedDispersal = new int[num_species][][];
             emergence_probability = new double[num_species][][];
+            seedRain = new double[num_species][][];
 
             for (int s = 0; s < num_species; s++)
             {
                 seedProduction[s] = new int[map_width_pixels][];
                 seedDispersal[s] = new int[map_width_pixels][];
                 emergence_probability[s] = new double[map_width_pixels][];
+                seedRain[s] = new double[map_width_pixels][];
                 for (int x = 0; x < map_width_pixels; x++)
                 {
                     seedProduction[s][x] = new int[map_height_pixels];
                     seedDispersal[s][x] = new int[map_height_pixels];
                     emergence_probability[s][x] = new double[map_height_pixels];
+                    seedRain[s][x] = new double[map_height_pixels];
                 }
             }
 
@@ -168,17 +173,6 @@ namespace Landis.Library.Succession.DensitySeeding
             int numcellside = 2 * offset + 1;
             int numcell_all = numcellside * numcellside;
 
-            var binom_tro = new Troschuetz.Random.Distributions.Discrete.BinomialDistribution(0.17, 2100);
-            int trobinom = binom_tro.Next();
-
-            basefunction basefunc;
-            basefunc = new basefunction(alpha, prob_n, wghts);
-
-            // Test
-            Random rand = new Random();
-            var binomial_distribution = new BinomialDistribution(2100, 0.17);
-            int testbinom = binomial_distribution.Generate(rand);
-
             numcell_all_list[speciesID] = numcell_all;
 
             hilmt4spec[speciesID] = offset;
@@ -198,65 +192,137 @@ namespace Landis.Library.Succession.DensitySeeding
             return numcellside;
         }
 
-        public void DispereSiteSeeds(ISpecies species, ActiveSite site)
+        //---------------------------------------------------------------------
+        /// <summary>
+        /// Computes the expected seed rain for every species: the seed production
+        /// map convolved with the species' dispersal kernel (prob4square).
+        /// Species are independent, so they are processed in parallel.
+        /// Requires seedProduction to be filled for the current timestep.
+        /// </summary>
+        public void ComputeSeedRain()
         {
-            // clock_t start_s=clock();
-            Random rand = new Random();
+            Parallel.For(0, num_species, s => ComputeSeedRain(s));
+        }
 
+        private void ComputeSeedRain(int s)
+        {
+            double[][] rain = seedRain[s];
+            for (int x = 0; x < map_width_pixels; x++)
+                Array.Clear(rain[x], 0, map_height_pixels);
+
+            int[][] production = seedProduction[s];
+            double[][] kernel = prob4square[s];
+            int offset = hilmt4spec[s];
+
+            // Scatter each source cell's seeds over its kernel window.
+            // Arrays are indexed [x = column][y = row]; the kernel is symmetric.
+            for (int x = 0; x < map_width_pixels; x++)
+            {
+                int[] productionColumn = production[x];
+                int xMin = Math.Max(0, x - offset);
+                int xMax = Math.Min(map_width_pixels - 1, x + offset);
+
+                for (int y = 0; y < map_height_pixels; y++)
+                {
+                    int seeds = productionColumn[y];
+                    if (seeds <= 0)
+                        continue;
+
+                    int yMin = Math.Max(0, y - offset);
+                    int yMax = Math.Min(map_height_pixels - 1, y + offset);
+                    int kernelYStart = yMin - y + offset;
+
+                    for (int tx = xMin; tx <= xMax; tx++)
+                    {
+                        double[] rainColumn = rain[tx];
+                        double[] kernelRow = kernel[tx - x + offset];
+                        int k = kernelYStart;
+                        for (int ty = yMin; ty <= yMax; ty++, k++)
+                            rainColumn[ty] += seeds * kernelRow[k];
+                    }
+                }
+            }
+        }
+
+        //---------------------------------------------------------------------
+        /// <summary>
+        /// Draws the number of established seedlings in every cell.
+        /// The seeds arriving in a cell are the sum of many independent binomial
+        /// draws with small probabilities, which is Poisson(seedRain); thinning
+        /// that by the establishment probability gives
+        /// Poisson(seedRain * emergence_probability). Results go to seedDispersal.
+        /// Requires ComputeSeedRain and emergence_probability for this timestep.
+        /// </summary>
+        /// <param name="randomSeeds">One random seed per species, so results
+        /// are reproducible regardless of thread scheduling.</param>
+        public void DrawEstablishment(int[] randomSeeds)
+        {
+            Parallel.For(0, num_species, s =>
+            {
+                Random rand = new Random(randomSeeds[s]);
+                double[][] rain = seedRain[s];
+                double[][] emergence = emergence_probability[s];
+                int[][] established = seedDispersal[s];
+
+                for (int x = 0; x < map_width_pixels; x++)
+                {
+                    double[] rainColumn = rain[x];
+                    double[] emergenceColumn = emergence[x];
+                    int[] establishedColumn = established[x];
+                    for (int y = 0; y < map_height_pixels; y++)
+                    {
+                        double lambda = rainColumn[y] * emergenceColumn[y];
+                        establishedColumn[y] = lambda > 0 ? SamplePoisson(rand, lambda) : 0;
+                    }
+                }
+            });
+        }
+
+        private static int SamplePoisson(Random rand, double lambda)
+        {
+            double sample = MathNet.Numerics.Distributions.Poisson.Sample(rand, lambda);
+            return sample >= int.MaxValue ? int.MaxValue : (int)sample;
+        }
+
+        //---------------------------------------------------------------------
+        /// <summary>
+        /// Original per-cell binomial dispersal from one site (slow; kept for
+        /// reference). SimulateOneTimestep now uses ComputeSeedRain instead.
+        /// </summary>
+        public void DispereSiteSeeds(ISpecies species, ActiveSite site, Random rand)
+        {
             int x = site.Location.Column - 1;
             int y = site.Location.Row - 1;
             int s = species.Index;
             int offset = hilmt4spec[s];
 
             int totalSeeds = seedProduction[s][x][y];
-            int sumofDispersal = 0;
+            if (totalSeeds <= 0)
+                return;
 
-            if (totalSeeds > 0)
+            // Arrays are indexed [x = column][y = row]. The previous version wrote
+            // to [row][column] and checked rows against the map width, which put
+            // the seeds at the transposed location.
+            for (int i = -offset; i <= offset; i++)
             {
+                int spread_x = x + i;
+                if (spread_x < 0 || spread_x >= map_width_pixels)
+                    continue;
 
-                for (int i = -offset; i <= offset; i++)
+                for (int j = -offset; j <= offset; j++)
                 {
-                    int spread_row = y + i;
-
-                    if (spread_row < 0 || spread_row >= map_width_pixels)
+                    int spread_y = y + j;
+                    if (spread_y < 0 || spread_y >= map_height_pixels)
                         continue;
 
-                    int prob4square_row_id = i + offset;
+                    double p = prob4square[s][i + offset][j + offset];
+                    if (p <= 0)
+                        continue;
 
-                    for (int j = -offset; j <= offset; j++)
-                    {
-                        int spread_col = x + j;
-
-                        if (spread_col < 0 || spread_col >= map_height_pixels)
-                            continue;
-
-                        int prob4square_col_id = j + offset;
-
-                        var binomial_distribution = new BinomialDistribution(totalSeeds, prob4square[s][prob4square_row_id][prob4square_col_id]);
-                        int number = (int)binomial_distribution.Generate(rand);
-                        seedDispersal[s][spread_row][spread_col] += number;
-                        sumofDispersal += number;
-                    }
+                    var binomial_distribution = new BinomialDistribution(totalSeeds, Math.Min(p, 1.0));
+                    seedDispersal[s][spread_x][spread_y] += binomial_distribution.Generate(rand);
                 }
             }
-            //seedDispersal[s][x][y] = Math.Max((totalSeeds - sumofDispersal), 0);
-
-        }
-
-        //---------------------------------------------------------------------
-        public void CheckEstablishment(ISpecies species, ActiveSite site)
-        {
-            Random rand = new Random(); 
-            
-            int x = site.Location.Column - 1;
-            int y = site.Location.Row - 1;
-            int s = species.Index;
-
-            int totalSeeds = seedDispersal[s][x][y];
-            double establishProb = emergence_probability[s][x][y];
-
-            var binomial_distribution = new BinomialDistribution(totalSeeds, establishProb);
-            seedDispersal[s][x][y] = binomial_distribution.Generate(rand);
         }
 
         //---------------------------------------------------------------------
@@ -419,6 +485,13 @@ namespace Landis.Library.Succession.DensitySeeding
 
             // fclose(fp);
 
+            // Numerical integration can leave tiny negative values; the samplers
+            // need probabilities in [0, 1].
+            for (int i = 0; i < numCellSide; i++)
+                for (int j = 0; j < numCellSide; j++)
+                    if (prob4square[speciesID][i][j] < 0)
+                        prob4square[speciesID][i][j] = 0;
+
             double minprob = prob4square[speciesID][0][0];
             double maxprob = prob4square[speciesID][hilmt][hilmt];
 
@@ -438,11 +511,6 @@ namespace Landis.Library.Succession.DensitySeeding
         public double cal_rect_prob(float x, float y)
         {
             Debug.Assert(x > 0 && y > 0);
-
-            // Test
-            Random rand = new Random();
-            var binomial_distribution = new BinomialDistribution(2100, 0.17);
-            int testbinom = binomial_distribution.Generate(rand);
 
             double prob_b = prob_base(x, y);
 
