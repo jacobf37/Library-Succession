@@ -2,7 +2,6 @@ using Landis.Core;
 using System.Collections;
 using System.Collections.Generic;
 using Landis.SpatialModeling;
-using Landis.Utilities;
 
 namespace Landis.Library.Succession
 {
@@ -19,8 +18,9 @@ namespace Landis.Library.Succession
         public class SpeciesList
         {
             private BitArray bitArray;
-           
-            private Dictionary<ISpecies, float> plantDict;
+            
+            // JSF - Convert dictionary to float
+            private Dictionary<ISpecies, uint> plantDict;
 
             //- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -39,10 +39,10 @@ namespace Landis.Library.Succession
 
             public SpeciesList(IEnumerable<ISpecies> speciesList,
                                ISpeciesDataset speciesDataset,
-                               Dictionary<ISpecies, float> plantNum)
+                               Dictionary<ISpecies, uint> plantNum)
             {
                 bitArray = new BitArray(speciesDataset.Count);
-                plantDict = new Dictionary<ISpecies, float>();
+                plantDict = new Dictionary<ISpecies, uint>();
                 if (speciesList != null)
                 {
                     foreach (ISpecies species in speciesList)
@@ -63,7 +63,7 @@ namespace Landis.Library.Succession
                 }
             }
 
-            internal Dictionary<ISpecies, float> AsPlantDict
+            internal Dictionary<ISpecies, uint> AsPlantDict
             {
                 get
                 {
@@ -108,8 +108,6 @@ namespace Landis.Library.Succession
                 }
             }
         }
-
-        //---------------------------------------------------------------------
 
     }
 }
