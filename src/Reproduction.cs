@@ -83,6 +83,8 @@ namespace Landis.Library.Succession
         private static ISiteVar<BitArray> serotiny;
         //private static ISiteVar<BitArray> planting;
         private static ISiteVar<bool> noEstablish;
+        //  Species kept from establishing at the site's next reproduction; null for none
+        private static ISiteVar<BitArray> preventedSpecies;
         private static IPlanting planting;
 
         // We must synchronize access to each site's cohort list: while one
@@ -298,6 +300,7 @@ namespace Landis.Library.Succession
             resprout = Model.Core.Landscape.NewSiteVar<BitArray>();
             serotiny = Model.Core.Landscape.NewSiteVar<BitArray>();
             noEstablish = Model.Core.Landscape.NewSiteVar<bool>();
+            preventedSpecies = Model.Core.Landscape.NewSiteVar<BitArray>();
             foreach (ActiveSite site in Model.Core.Landscape.ActiveSites) {
                 resprout[site] = new BitArray(speciesCount);
                 serotiny[site] = new BitArray(speciesCount);
@@ -393,6 +396,30 @@ namespace Landis.Library.Succession
         }
         //---------------------------------------------------------------------
         /// <summary>
+        /// Keeps a list of species from establishing at a site (by planting, serotiny,
+        /// resprouting or seed) the next time the site is reproduced, that is, in the timestep of
+        /// the disturbance that calls this. Other species are not affected, and the listed ones
+        /// can establish again after that.
+        /// </summary>
+        public static void PreventEstablishment(Planting.SpeciesList speciesToPrevent,
+                                                ActiveSite           site)
+        {
+            if (preventedSpecies[site] == null)
+                preventedSpecies[site] = new BitArray(speciesToPrevent.AsBitArray);
+            else
+                preventedSpecies[site].Or(speciesToPrevent.AsBitArray);
+        }
+        //---------------------------------------------------------------------
+        /// <summary>
+        /// Is a species on the site's list of species kept from establishing this timestep?
+        /// </summary>
+        internal static bool IsPrevented(ISpecies species, ActiveSite site)
+        {
+            BitArray prevented = preventedSpecies[site];
+            return prevented != null && prevented.Get(species.Index);
+        }
+        //---------------------------------------------------------------------
+        /// <summary>
         /// Re-enables establishment at a site for a list of species
         /// </summary>
         public static void EnableEstablishment(ActiveSite site)
@@ -460,11 +487,17 @@ namespace Landis.Library.Succession
                 return;
 
             if (EstablishmentOrder != null)
-            {
                 ReproduceInOrder(site, randomGen);
-                return;
-            }
+            else
+                ReproduceInDefaultOrder(site, randomGen);
 
+            preventedSpecies[site] = null;  // the list holds for one reproduction only
+        }
+
+        //---------------------------------------------------------------------
+
+        private static void ReproduceInDefaultOrder(ActiveSite site, ThreadSafeRandom randomGen)
+        {
             //  Default: planting, then serotiny, then resprout, then seed; each one that happens
             //  on the site stops the later ones there (for every species on the site).
             bool plantingOccurred;
@@ -533,6 +566,8 @@ namespace Landis.Library.Succession
                 if (serotiny[site].Get(index))
                 {
                     ISpecies species = speciesDataset[index];
+                    if (IsPrevented(species, site))
+                        continue;
                     bool sufficientLight = SufficientResources(species, site);
                     if (sufficientLight && SerotinyEstablish(species, site))
                     {
@@ -568,6 +603,8 @@ namespace Landis.Library.Succession
                 if (resprout[site].Get(index))
                 {
                     ISpecies species = speciesDataset[index];
+                    if (IsPrevented(species, site))
+                        continue;
                     bool sufficientLight = SufficientResources(species, site);
                     if (sufficientLight &&
                             ((randomGen == null ? Model.Core.NextDouble() : randomGen.NextDouble()) < species.VegReprodProb))
