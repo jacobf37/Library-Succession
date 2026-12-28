@@ -89,7 +89,8 @@ namespace Landis.Library.Succession
                                                        ActiveSite site)
         {
             //return true; 
-            return Reproduction.PlantingEstablish(species, site);
+            return !Reproduction.IsPrevented(species, site)
+                && Reproduction.PlantingEstablish(species, site);
         }
 
         //---------------------------------------------------------------------

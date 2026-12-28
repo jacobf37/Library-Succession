@@ -43,6 +43,8 @@ namespace Landis.Library.Succession
             for (int i = 0; i < Model.Core.Species.Count; i++)
             {
                 ISpecies species = Model.Core.Species[i];
+                if (Reproduction.IsPrevented(species, site))
+                    continue;
                 bool established;
                 double seedlingProportion = 1.0;
                 seedingAlgorithm(species, site, out established, out seedlingProportion, randomGen);
