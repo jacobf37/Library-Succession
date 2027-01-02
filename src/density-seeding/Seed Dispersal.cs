@@ -137,6 +137,72 @@ namespace Landis.Library.Succession.DensitySeeding
 
 
 
+        /// <summary>
+        /// False (default): all seeds of a cell start at its center. True: the seed trees are
+        /// spread evenly over the cell. Set by a succession extension before seeding starts.
+        /// </summary>
+        public static bool ReleaseOverCell { get; set; }
+
+        /// <summary>
+        /// Kernel for seed trees spread evenly over the source cell: the mean over the cell of the
+        /// share of seeds that lands in each cell. Gauss-Legendre points, packed toward the cell's
+        /// edges, where that share changes fast.
+        /// </summary>
+        private void CalculateSquareProbabilityOverCell(int speciesID, int numCellSide)
+        {
+            wghts = new int[prob_n];
+            wghts[0] = 1;
+            for (int i = prob_n - 1; i >= 1; i--)
+                wghts[prob_n - i] = wghts[prob_n - i - 1] * i;
+
+            int h = hilmt4spec[speciesID];
+            double cell = Model.Core.CellLength;
+            const int n = 24;
+            double[] start = new double[n], weight = new double[n];
+            GaussLegendreRule rule = new GaussLegendreRule(0.0, 1.0, n);
+            for (int i = 0; i < n; i++)
+            {
+                double t = rule.GetAbscissa(i);
+                start[i] = cell * t * t * t * (10 - 15 * t + 6 * t * t);
+                weight[i] = rule.GetWeight(i) * 30 * t * t * (1 - t) * (1 - t);
+            }
+
+            //  The points are symmetric, so the distance from a point to a cell edge is always a
+            //  number of cells plus the start of a point. quarter[a, b]: share landing between 0
+            //  and distance a in x and 0 and distance b in y.
+            int size = (h + 1) * n;
+            double[,] quarter = new double[size, size];
+            for (int a = 0; a < size; a++)
+                for (int b = 0; b <= a; b++)
+                    quarter[a, b] = quarter[b, a] = cal_rect_prob((float)(a / n * cell + start[a % n]), (float)(b / n * cell + start[b % n]));
+
+            //  Sums over the starting points of one axis pair, for cells dx, dy >= 0
+            double[,] share = new double[h + 1, h + 1];
+            for (int dx = 0; dx <= h; dx++)
+                for (int dy = 0; dy <= dx; dy++)
+                {
+                    double sum = 0;
+                    for (int i = 0; i < n; i++)
+                        for (int j = 0; j < n; j++)
+                        {
+                            int x1 = dx * n - i - 1, x2 = x1 + n, y1 = dy * n - j - 1, y2 = y1 + n;
+                            sum += weight[i] * weight[j] * (Signed(quarter, x2, y2) - Signed(quarter, x1, y2) - Signed(quarter, x2, y1) + Signed(quarter, x1, y1));
+                        }
+                    share[dx, dy] = share[dy, dx] = Math.Max(0, sum);
+                }
+            for (int i = 0; i < numCellSide; i++)
+                for (int j = 0; j < numCellSide; j++)
+                    prob4square[speciesID][i][j] = share[Math.Abs(i - h), Math.Abs(j - h)];
+            minprob4spe[speciesID] = prob4square[speciesID][0][0];
+        }
+
+        /// <summary>quarter for edges on either side of the starting point; indices -1, -2, ... are the distances 0, 1, ... to the left.</summary>
+        private static double Signed(double[,] quarter, int a, int b)
+        {
+            int sign = (a < 0) == (b < 0) ? 1 : -1;
+            return sign * quarter[a < 0 ? -a - 1 : a, b < 0 ? -b - 1 : b];
+        }
+
         public int initialize(float speciesMaxDist, float speciesEffectiveDist, int speciesID)
         {
             Debug.Assert(speciesMaxDist > 0);
@@ -418,6 +484,11 @@ namespace Landis.Library.Succession.DensitySeeding
 
         public void calculateSquareProbability(int speciesID, int numCellSide)
         {
+            if (ReleaseOverCell)
+            {
+                CalculateSquareProbabilityOverCell(speciesID, numCellSide);
+                return;
+            }
             wghts = new int[prob_n];
             wghts[0] = 1;
 

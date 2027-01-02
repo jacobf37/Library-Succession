@@ -33,8 +33,8 @@ namespace Landis.Library.Succession.DensitySeeding
                 foreach (double[] row in seedingData.prob4square[species.Index])
                     for (int k = 0; k < numCellSide; k++)
                         kernelSum += row[k];
-                Model.Core.UI.WriteLine("   Density seeding kernel {0}: {1}x{1} cells, sum = {2:0.0000}",
-                                        species.Name, numCellSide, kernelSum);
+                Model.Core.UI.WriteLine("   Density seeding kernel {0}: {1}x{1} cells, sum = {2:0.0000}, own cell = {3:0.0000}",
+                                        species.Name, numCellSide, kernelSum, seedingData.prob4square[species.Index][numCellSide / 2][numCellSide / 2]);
             }
         }
 
